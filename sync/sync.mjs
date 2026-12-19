@@ -33,6 +33,20 @@ async function loadConfig() {
 }
 
 const ITER = 250000;
+// 비밀번호 지문: 비밀번호가 바뀌었는지 알아보려고 암호 파일에 같이 적어 둡니다.
+// (암호문 자체로도 비밀번호 대입 시도는 가능하므로 이 값이 새로 드러내는 건 없습니다.)
+async function keyId(cfg) {
+  const h = await webcrypto.subtle.digest('SHA-256', new TextEncoder().encode(cfg.salt + '|' + cfg.password));
+  return Buffer.from(h).toString('hex').slice(0, 16);
+}
+async function passwordChanged(cfg) {
+  if (!cfg.password) return false;
+  try {
+    const s = await readText(path.join(root, 'data', 'tasks.enc.js'));
+    const e = JSON.parse(s.slice(s.indexOf('{'), s.lastIndexOf('}') + 1));
+    return e.kid !== await keyId(cfg) || e.salt !== cfg.salt;
+  } catch { return true; }
+}
 async function writeEncrypted(out, cfg) {
   if (!cfg.password) return false;
   const te = new TextEncoder();
@@ -42,7 +56,7 @@ async function writeEncrypted(out, cfg) {
     base, { name: 'AES-GCM', length: 256 }, false, ['encrypt']);
   const iv = webcrypto.getRandomValues(new Uint8Array(12));
   const ct = await webcrypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, te.encode(JSON.stringify(out)));
-  const enc = { v: 1, iter: ITER, salt: cfg.salt, iv: Buffer.from(iv).toString('base64'), ct: Buffer.from(ct).toString('base64') };
+  const enc = { v: 1, iter: ITER, salt: cfg.salt, kid: await keyId(cfg), iv: Buffer.from(iv).toString('base64'), ct: Buffer.from(ct).toString('base64') };
   await writeFile(path.join(root, 'data', 'tasks.enc.js'),
     `// 자동 생성 파일: 공개 사이트용으로 암호화한 과제 목록입니다. 비밀번호 없이는 읽을 수 없어요.\nwindow.TASKS_ENC = ${JSON.stringify(enc)};\n`, 'utf8');
   return true;
@@ -151,7 +165,7 @@ if (args.includes('--encrypt')) {
 
 items.sort((a, b) => new Date(a.due) - new Date(b.due));
 const same = !data.sample && JSON.stringify(items) === JSON.stringify(data.items || []);
-const force = args.includes('--encrypt');
+const force = args.includes('--encrypt') || await passwordChanged(cfg);
 if (same && !force) { console.log('바뀐 과제가 없어요.'); process.exit(0); }
 
 const out = same ? data : { updated: new Date().toISOString(), sample: false, sources, items };
