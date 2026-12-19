@@ -1,0 +1,162 @@
+#!/usr/bin/env node
+// 과제 동기화: KLMS 캘린더(iCal)와 메일에서 뽑은 할 일을 data/tasks.js로 합칩니다.
+//
+//   node sync/sync.mjs                  KLMS 캘린더를 가져와 KLMS 항목을 새로 고침
+//   node sync/sync.mjs --mail mail.json 메일에서 뽑은 할 일(JSON 배열)로 메일 항목을 새로 고침
+//   node sync/sync.mjs --ics file.ics   URL 대신 내려받은 .ics 파일로 시험
+//
+// KLMS 캘린더 주소는 환경변수 KLMS_ICAL_URL 또는 sync/config.json의 klmsIcalUrl에 둡니다.
+// 이 주소에는 개인 토큰이 들어 있으니 절대 공개 저장소에 올리지 마세요(config.json은 .gitignore에 있음).
+import { readFile, writeFile } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
+import path from 'node:path';
+import { webcrypto } from 'node:crypto';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const OUT = path.join(root, 'data', 'tasks.js');
+const args = process.argv.slice(2);
+const opt = name => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : null; };
+// 윈도우 메모장 등이 붙이는 BOM을 떼고 읽습니다
+const readText = async f => (await readFile(f, 'utf8')).replace(/^\uFEFF/, '');
+
+const CONFIG = path.join(root, 'sync', 'config.json');
+async function loadConfig() {
+  let c = {};
+  try { c = JSON.parse(await readText(CONFIG)); } catch {}
+  // 공개 사이트용 잠금: sitePassword가 있으면 과제 목록을 암호화해 data/tasks.enc.js로도 씁니다.
+  // salt는 처음 한 번 만들어 config.json에 저장합니다(바뀌면 기기에 기억된 잠금 해제가 풀림).
+  if (c.sitePassword && !c.siteSalt) {
+    c.siteSalt = Buffer.from(webcrypto.getRandomValues(new Uint8Array(16))).toString('base64');
+    await writeFile(CONFIG, JSON.stringify(c, null, 2), 'utf8');
+  }
+  return { klms: process.env.KLMS_ICAL_URL || c.klmsIcalUrl || '', password: c.sitePassword || '', salt: c.siteSalt || '' };
+}
+
+const ITER = 250000;
+async function writeEncrypted(out, cfg) {
+  if (!cfg.password) return false;
+  const te = new TextEncoder();
+  const base = await webcrypto.subtle.importKey('raw', te.encode(cfg.password), 'PBKDF2', false, ['deriveKey']);
+  const key = await webcrypto.subtle.deriveKey(
+    { name: 'PBKDF2', salt: Buffer.from(cfg.salt, 'base64'), iterations: ITER, hash: 'SHA-256' },
+    base, { name: 'AES-GCM', length: 256 }, false, ['encrypt']);
+  const iv = webcrypto.getRandomValues(new Uint8Array(12));
+  const ct = await webcrypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, te.encode(JSON.stringify(out)));
+  const enc = { v: 1, iter: ITER, salt: cfg.salt, iv: Buffer.from(iv).toString('base64'), ct: Buffer.from(ct).toString('base64') };
+  await writeFile(path.join(root, 'data', 'tasks.enc.js'),
+    `// 자동 생성 파일: 공개 사이트용으로 암호화한 과제 목록입니다. 비밀번호 없이는 읽을 수 없어요.\nwindow.TASKS_ENC = ${JSON.stringify(enc)};\n`, 'utf8');
+  return true;
+}
+
+async function loadData() {
+  try {
+    const s = await readText(OUT);
+    return JSON.parse(s.slice(s.indexOf('{'), s.lastIndexOf('}') + 1));
+  } catch { return { items: [] }; }
+}
+
+/* ---- iCal 파싱 ---- */
+const unfold = txt => txt.replace(/\r?\n[ \t]/g, '').split(/\r?\n/);
+const unesc = v => v.replace(/\\n/gi, '\n').replace(/\\([,;\\])/g, '$1').trim();
+
+function parseDate(val) {
+  const m = (val || '').match(/^(\d{4})(\d{2})(\d{2})(?:T(\d{2})(\d{2})(\d{2})(Z)?)?$/);
+  if (!m) return null;
+  const [, y, mo, d, h = '23', mi = '59', s = '00', z] = m;
+  if (z) return new Date(Date.UTC(+y, mo - 1, +d, +h, +mi, +s)).toISOString();
+  return `${y}-${mo}-${d}T${h}:${mi}:${s}+09:00`; // 시간대 표시가 없으면 한국 시간으로 봅니다
+}
+
+function parseICS(txt) {
+  const out = []; let ev = null;
+  for (const line of unfold(txt)) {
+    if (line === 'BEGIN:VEVENT') { ev = {}; continue; }
+    if (line === 'END:VEVENT') { if (ev) out.push(ev); ev = null; continue; }
+    if (!ev) continue;
+    const i = line.indexOf(':');
+    if (i < 0) continue;
+    const name = line.slice(0, i).split(';')[0].toUpperCase();
+    ev[name] = line.slice(i + 1);
+  }
+  return out;
+}
+
+function klmsItems(ics) {
+  const now = Date.now();
+  return parseICS(ics).map(e => {
+    const due = parseDate(e.DTSTART) || parseDate(e.DTEND);
+    if (!due) return null;
+    const t = new Date(due).getTime();
+    if (t < now - 14 * 864e5 || t > now + 200 * 864e5) return null;
+    const title = unesc(e.SUMMARY || '제목 없음').replace(/\s*(is due|마감|마감일|종료)$/i, '');
+    return {
+      id: 'klms:' + (e.UID || title + due),
+      source: 'klms',
+      title,
+      // "EE.20009_2026_3" → "EE.20009" (연도·학기 꼬리 제거)
+      course: unesc(e.CATEGORIES || '').replace(/_\d{4}_\d+$/, ''),
+      due,
+      // iCal에 링크가 없으면 KLMS 캘린더의 그날 화면으로
+      url: /^https?:/i.test(e.URL || '') ? e.URL : `https://klms.kaist.ac.kr/calendar/view.php?view=day&time=${Math.floor(t / 1000)}`
+    };
+  }).filter(Boolean);
+}
+
+function mailItems(list) {
+  if (!Array.isArray(list)) throw new Error('메일 파일은 JSON 배열이어야 해요.');
+  return list.filter(x => x && x.title && x.due && !isNaN(new Date(x.due))).map((x, i) => ({
+    id: 'mail:' + (x.id || x.title + x.due),
+    source: 'mail',
+    title: String(x.title),
+    course: String(x.course || x.from || ''),
+    due: x.due,
+    url: /^https?:/i.test(x.url || '') ? x.url : '',
+    // 반복 일정: "weekly"면 due가 첫 회차, until까지 매주 반복
+    ...(x.repeat === 'weekly' ? { repeat: 'weekly', ...(x.until ? { until: x.until } : {}) } : {})
+  }));
+}
+
+/* ---- 합치기 ---- */
+const data = await loadData();
+let items = data.sample ? [] : (data.items || []);
+const sources = data.sample ? {} : (data.sources || {});
+let changed = [];
+
+const cfg = await loadConfig();
+const icsFile = opt('--ics'), mailFile = opt('--mail');
+if (args.includes('--encrypt')) {
+  // 과제는 그대로 두고 암호화 파일만 다시 만듦
+} else if (mailFile) {
+  const next = mailItems(JSON.parse(await readText(mailFile)));
+  items = [...items.filter(t => t.source !== 'mail'), ...next];
+  sources.mail = { count: next.length };
+  changed.push(`메일 ${next.length}건`);
+} else {
+  let ics;
+  if (icsFile) ics = await readText(icsFile);
+  else if (cfg.klms) {
+    const res = await fetch(cfg.klms, { headers: { 'User-Agent': 'magam-sync' } });
+    if (!res.ok) throw new Error(`KLMS 캘린더를 받지 못했어요 (HTTP ${res.status}).`);
+    ics = await res.text();
+    if (!ics.includes('BEGIN:VCALENDAR')) throw new Error('받은 내용이 캘린더 파일이 아니에요. 주소나 로그인 토큰을 확인하세요.');
+  } else {
+    console.error('KLMS 캘린더 주소가 없어요. sync/config.json에 klmsIcalUrl을 넣거나 KLMS_ICAL_URL 환경변수를 설정하세요.');
+    process.exit(1);
+  }
+  const next = klmsItems(ics);
+  items = [...items.filter(t => t.source !== 'klms'), ...next];
+  sources.klms = { count: next.length };
+  changed.push(`KLMS ${next.length}건`);
+}
+
+items.sort((a, b) => new Date(a.due) - new Date(b.due));
+const same = !data.sample && JSON.stringify(items) === JSON.stringify(data.items || []);
+const force = args.includes('--encrypt');
+if (same && !force) { console.log('바뀐 과제가 없어요.'); process.exit(0); }
+
+const out = same ? data : { updated: new Date().toISOString(), sample: false, sources, items };
+if (!same) {
+  await writeFile(OUT, `// 자동 생성 파일: sync/sync.mjs가 덮어씁니다. 직접 고치지 마세요.\nwindow.TASKS = ${JSON.stringify(out, null, 2)};\n`, 'utf8');
+  console.log(`data/tasks.js 갱신: ${changed.join(', ')} (전체 ${items.length}건)`);
+}
+if (await writeEncrypted(out, cfg)) console.log('data/tasks.enc.js 갱신 (공개 사이트용 암호화)');

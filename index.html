@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>마감표와 일기</title>
+<meta name="claude:search" content="개인 일정 관리 사이트. 과제와 할 일을 기차 출발 안내판처럼 D-day 순서로 보여 주고, 직접 할 일을 추가하거나 완료 표시를 할 수 있다. 1년 365칸 달력에 매일 일기를 쓰고 연속 기록을 확인하는 일기장이 함께 있다. 흰 바탕에 검정과 신호 빨강, 큰 숫자를 쓴 스위스 타임테이블 스타일이다.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,400..900&display=swap">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/pretendard@1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="#board">마감표</a>
+  <nav>
+    <a href="#board" data-v="board">일정</a>
+    <a href="#diary" data-v="diary">일기</a>
+  </nav>
+  <p class="today" id="today"></p>
+</header>
+
+<main id="board" class="view">
+  <section class="hero band">
+    <div class="next" id="next"></div>
+    <div class="strip" id="strip" aria-label="앞으로 2주"></div>
+  </section>
+
+  <section class="board band">
+    <div class="bar">
+      <h2>남은 일</h2>
+      <div class="chips" id="chips" role="group" aria-label="출처">
+        <button data-f="all" aria-pressed="true">전체</button>
+        <button data-f="klms" aria-pressed="false">KLMS</button>
+        <button data-f="mail" aria-pressed="false">메일</button>
+        <button data-f="manual" aria-pressed="false">직접</button>
+      </div>
+      <input id="q" type="search" placeholder="과목이나 제목 검색" aria-label="검색">
+      <button id="addBtn" class="solid">할 일 추가</button>
+    </div>
+
+    <form id="addf" class="addf" hidden>
+      <label>할 일<input id="fTitle" required placeholder="예: 선형대수 숙제 7"></label>
+      <label>과목·분류<input id="fCourse" placeholder="예: MAS109"></label>
+      <label>날짜<input id="fDate" type="date" required></label>
+      <label>시간<input id="fTime" type="time" value="23:59"></label>
+      <div class="fbtn"><button class="solid" type="submit">추가</button><button type="button" id="fCancel">취소</button></div>
+    </form>
+
+    <p class="sync" id="sync"></p>
+    <div id="list" class="list"></div>
+    <details id="doneBox" class="donebox">
+      <summary>완료한 일 <span id="doneN"></span></summary>
+      <div id="doneList" class="list"></div>
+    </details>
+  </section>
+</main>
+
+<main id="diary" class="view" hidden>
+  <section class="dhead band">
+    <div class="dtl">
+      <div class="yr">
+        <button id="yPrev" aria-label="이전 해">‹</button>
+        <h1 id="dTitle">2027</h1>
+        <button id="yNext" aria-label="다음 해">›</button>
+      </div>
+      <p id="dSub" class="dsub"></p>
+    </div>
+    <dl class="stats" id="stats"></dl>
+  </section>
+
+  <section class="band yearband">
+    <div class="year" id="year"></div>
+  </section>
+
+  <section class="write band">
+    <div class="ed">
+      <div class="edhead">
+        <h2 id="edDate"></h2>
+        <div class="nav3">
+          <button id="dPrev">이전 날</button>
+          <button id="dToday">오늘</button>
+          <button id="dNext">다음 날</button>
+        </div>
+      </div>
+      <div class="moods" id="moods" role="radiogroup" aria-label="기분"></div>
+      <textarea id="entry" placeholder="오늘 있었던 일, 떠오른 생각, 내일 할 일."></textarea>
+      <div class="edfoot">
+        <p class="saved" id="saved"></p>
+        <button id="dDel" class="ghost">이 날 일기 지우기</button>
+      </div>
+    </div>
+    <aside class="recent">
+      <h3>최근 일기</h3>
+      <ol id="recent"></ol>
+      <div class="backup">
+        <h3>백업</h3>
+        <p>일기와 직접 추가한 일은 이 브라우저에만 저장돼요. 가끔 백업 파일로 저장해 두세요.</p>
+        <button id="bOut">백업 저장</button>
+        <label class="file">백업 불러오기<input id="bIn" type="file" accept="application/json,.json"></label>
+      </div>
+    </aside>
+  </section>
+</main>
+
+<footer class="foot band">
+  <span>마감표</span>
+  <span>과제는 KLMS와 메일에서 자동으로 가져오고, 일기는 이 기기에만 저장됩니다.</span>
+</footer>
+
+<div class="toast" id="toast" role="status" hidden><span></span><button id="undo">되돌리기</button></div>
+
+<script src="data/tasks.js"></script>
+<script src="data/tasks.enc.js"></script>
+<script src="js/app.js"></script>
+<script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('#addf input').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
+</body>
+</html>
