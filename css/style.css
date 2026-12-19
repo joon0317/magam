@@ -180,6 +180,17 @@ button.solid:hover{background:var(--red);border-color:var(--red);color:var(--on-
 .recent li button:hover b{color:var(--red)}
 .recent .none{color:var(--mute);font-size:15px;padding:10px 0}
 .backup p{font-size:14px;color:var(--mute);margin:0 0 12px}
+.cloud{margin-bottom:32px}
+.cloud p{font-size:14px;color:var(--mute);margin:0 0 10px}
+.cloud p b{color:var(--ink)}
+.cloud p.ok{color:var(--ink);font-weight:600}
+.cloud p.cmsg{color:var(--red);font-weight:600;margin-top:10px}
+.cloud form{display:grid;gap:8px}
+.cloud input{min-height:44px;width:100%;padding:0 12px;border:2px solid var(--ink);border-radius:2px;background:var(--bg);font-size:16px}
+.cloud button{min-height:44px;padding:0 16px;border:2px solid var(--ink);background:var(--bg);border-radius:2px;font-weight:700}
+.cloud button.solid{background:var(--ink);color:var(--bg)}
+.cloud button.ghost{border-color:var(--hair);color:var(--mute)}
+.cbtn{display:flex;flex-wrap:wrap;gap:8px}
 .backup{display:flex;flex-wrap:wrap;gap:8px}
 .backup h3,.backup p{flex-basis:100%}
 .file{cursor:pointer;position:relative}

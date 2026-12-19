@@ -39,7 +39,7 @@ let data = window.TASKS || { items: [] };
 // 공개 사이트에서는 과제 목록이 암호화돼(data/tasks.enc.js) 비밀번호로 엽니다.
 let locked = !window.TASKS && !!window.TASKS_ENC;
 const b64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
-const unb64 = a => btoa(String.fromCharCode(...new Uint8Array(a)));
+const unb64 = a => { const u = new Uint8Array(a); let s = ''; for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode(...u.subarray(i, i + 0x8000)); return btoa(s); };
 async function decryptWith(key) {
   const E = window.TASKS_ENC;
   const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b64(E.iv) }, key, b64(E.ct));
@@ -217,19 +217,19 @@ function onListClick(e) {
   if (b.dataset.act === 'done') {
     const was = done.has(id);
     was ? done.delete(id) : done.add(id);
-    store.set(K.done, [...done]);
+    saveDone();
     renderBoard();
     toast(was ? '완료를 취소했어요' : '완료했어요', () => {
       was ? done.add(id) : done.delete(id);
-      store.set(K.done, [...done]); renderBoard();
+      saveDone(); renderBoard();
     });
   } else if (b.dataset.act === 'del') {
     const i = manual.findIndex(t => t.id === id);
     if (i < 0) return;
     const [gone] = manual.splice(i, 1);
-    store.set(K.manual, manual);
+    saveManual();
     renderBoard();
-    toast('삭제했어요', () => { manual.splice(i, 0, gone); store.set(K.manual, manual); renderBoard(); });
+    toast('삭제했어요', () => { manual.splice(i, 0, gone); saveManual(); renderBoard(); });
   }
 }
 $('#list').addEventListener('click', onListClick);
@@ -261,10 +261,10 @@ addf.addEventListener('submit', e => {
     created: new Date().toISOString()
   };
   manual.push(t);
-  store.set(K.manual, manual);
+  saveManual();
   addf.reset(); $('#fTime').value = '23:59'; addf.hidden = true;
   renderBoard();
-  toast('추가했어요', () => { manual = manual.filter(x => x.id !== t.id); store.set(K.manual, manual); renderBoard(); });
+  toast('추가했어요', () => { manual = manual.filter(x => x.id !== t.id); saveManual(); renderBoard(); });
 });
 
 /* ---------- 일기 ---------- */
@@ -340,8 +340,10 @@ function renderDiary() { renderDiaryHead(); renderYear(); renderEditor(); render
 
 function saveEntry(patch) {
   const e = { ...(diary[sel] || {}), ...patch, updated: new Date().toISOString() };
-  if (!(e.text || '').trim() && !e.mood) delete diary[sel]; else diary[sel] = e;
+  if (!(e.text || '').trim() && !e.mood) { if (diary[sel]) { delete diary[sel]; tomb[sel] = e.updated; store.set('mg.tomb', tomb); } }
+  else { diary[sel] = e; if (tomb[sel]) { delete tomb[sel]; store.set('mg.tomb', tomb); } }
   const ok = store.set(K.diary, diary);
+  cloud.pushDiary(sel);
   $('#saved').textContent = ok ? (diary[sel] ? `저장됨 · ${stamp(new Date())}` : '비어 있어요.') : '저장하지 못했어요. 브라우저 저장공간을 확인하세요.';
   $('#dDel').hidden = !diary[sel];
 }
@@ -377,8 +379,8 @@ $('#yNext').addEventListener('click', () => { year++; renderDiaryHead(); renderY
 $('#dDel').addEventListener('click', () => {
   const k = sel, old = diary[k];
   if (!old) return;
-  delete diary[k]; store.set(K.diary, diary); renderDiary();
-  toast('이 날 일기를 지웠어요', () => { diary[k] = old; store.set(K.diary, diary); renderDiary(); });
+  delete diary[k]; tomb[k] = new Date().toISOString(); store.set('mg.tomb', tomb); store.set(K.diary, diary); cloud.pushDiary(k); renderDiary();
+  toast('이 날 일기를 지웠어요', () => { diary[k] = { ...old, updated: new Date().toISOString() }; delete tomb[k]; store.set('mg.tomb', tomb); store.set(K.diary, diary); cloud.pushDiary(k); renderDiary(); });
 });
 
 /* ---------- 백업 ---------- */
@@ -408,15 +410,223 @@ $('#bIn').addEventListener('change', async e => {
     const ids = new Set(manual.map(t => t.id));
     manual = [...manual, ...(b.manual || []).filter(t => !ids.has(t.id))];
     done = new Set([...done, ...(b.done || [])]);
-    store.set(K.diary, diary); store.set(K.manual, manual); store.set(K.done, [...done]);
+    saveDiaryAll(); saveManual(); saveDone();
     renderDiary(); renderBoard();
     toast(`백업을 불러왔어요 (일기 ${Object.keys(b.diary || {}).length}개)`, () => {
       diary = prev.diary; manual = prev.manual; done = new Set(prev.done);
-      store.set(K.diary, diary); store.set(K.manual, manual); store.set(K.done, [...done]);
+      saveDiaryAll(); saveManual(); saveDone();
       renderDiary(); renderBoard();
     });
   } catch { toast('백업 파일을 읽지 못했어요.'); }
 });
+
+/* ---------- 기기 간 동기화 (Supabase) ---------- */
+// 일기·직접 추가한 일·완료 표시를 "일기 비밀번호"로 브라우저에서 암호화한 뒤 Supabase에 올립니다.
+// 서버(와 Supabase 관리 화면)에는 암호문만 남아요. 같은 항목은 나중에 저장한 쪽이 이깁니다.
+// 설정: js/config.js의 supabaseUrl·supabaseAnonKey, 표와 보안 규칙: supabase/setup.sql
+const CFG = window.MAGAM_CONFIG || {};
+const meta = store.get('mg.meta', {});       // manualAt, doneAt: 마지막으로 바꾼 시각
+let tomb = store.get('mg.tomb', {});          // 지운 일기: 날짜 → 지운 시각
+const dirty = new Set(store.get('mg.dirty', [])); // 아직 못 올린 항목
+const ITER = 310000;
+
+function saveDone() { store.set(K.done, [...done]); meta.doneAt = new Date().toISOString(); store.set('mg.meta', meta); cloud.push('done'); }
+function saveManual() { store.set(K.manual, manual); meta.manualAt = new Date().toISOString(); store.set('mg.meta', meta); cloud.push('manual'); }
+function saveDiaryAll() { store.set(K.diary, diary); for (const k of Object.keys(diary)) dirty.add('diary:' + k); cloud.push(); }
+
+const cloud = {
+  sb: null, user: null, key: null, state: 'off', msg: '', last: null, first: false, sent: false, t: 0,
+  push(k) { if (k) dirty.add(k); store.set('mg.dirty', [...dirty]); clearTimeout(this.t); this.t = setTimeout(flush, 800); },
+  pushDiary(d) { this.push('diary:' + d); }
+};
+
+async function cEnc(obj) {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, cloud.key, new TextEncoder().encode(JSON.stringify(obj)));
+  return unb64(iv) + '.' + unb64(ct);
+}
+async function cDec(s) {
+  const [iv, ct] = String(s).split('.');
+  return JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b64(iv) }, cloud.key, b64(ct))));
+}
+function payloadFor(k) {
+  if (k === 'manual') return { list: manual, at: meta.manualAt || '' };
+  if (k === 'done') return { list: [...done], at: meta.doneAt || '' };
+  const d = k.slice(6);
+  return diary[d] || { deleted: true, updated: tomb[d] || new Date().toISOString() };
+}
+
+async function flush() {
+  if (cloud.state !== 'ready' || !dirty.size) return;
+  const keys = [...dirty], snap = keys.map(k => JSON.stringify(payloadFor(k)));
+  try {
+    const rows = await Promise.all(keys.map(async k => ({ user_id: cloud.user.id, key: k, data: await cEnc(payloadFor(k)), updated_at: new Date().toISOString() })));
+    const { error } = await cloud.sb.from('vault').upsert(rows);
+    if (error) throw error;
+    keys.forEach((k, i) => { if (JSON.stringify(payloadFor(k)) === snap[i]) dirty.delete(k); });
+    store.set('mg.dirty', [...dirty]);
+    cloud.last = new Date(); cloud.msg = '';
+    if (dirty.size) cloud.push();
+  } catch { cloud.msg = '올리지 못했어요. 인터넷이 연결되면 다시 시도해요.'; }
+  renderCloud();
+}
+
+async function pull() {
+  if (cloud.state !== 'ready') return;
+  const { data: rows, error } = await cloud.sb.from('vault').select('key,data');
+  if (error) { cloud.msg = '받아 오지 못했어요.'; renderCloud(); return; }
+  let changed = false;
+  const seen = new Set();
+  for (const r of rows) {
+    if (r.key.startsWith('meta:')) continue;
+    let v; try { v = await cDec(r.data); } catch { continue; }
+    seen.add(r.key);
+    if (r.key.startsWith('diary:')) {
+      const d = r.key.slice(6), l = diary[d], lt = (l && l.updated) || tomb[d] || '';
+      const rt = v.updated || '';
+      if (rt > lt) {
+        if (v.deleted) { if (l) { delete diary[d]; changed = true; } tomb[d] = rt; }
+        else { diary[d] = v; delete tomb[d]; changed = true; }
+      } else if (lt > rt) dirty.add(r.key);
+    } else if (r.key === 'manual' || r.key === 'done') {
+      const at = meta[r.key + 'At'] || '';
+      if ((v.at || '') > at) {
+        if (r.key === 'manual') manual = Array.isArray(v.list) ? v.list : []; else done = new Set(v.list || []);
+        meta[r.key + 'At'] = v.at; changed = true;
+      } else if (at > (v.at || '')) dirty.add(r.key);
+    }
+  }
+  for (const d of Object.keys(diary)) if (!seen.has('diary:' + d)) dirty.add('diary:' + d);
+  for (const d of Object.keys(tomb)) if (!seen.has('diary:' + d)) delete tomb[d];
+  if (!seen.has('manual') && manual.length) dirty.add('manual');
+  if (!seen.has('done') && done.size) dirty.add('done');
+  store.set(K.diary, diary); store.set(K.manual, manual); store.set(K.done, [...done]);
+  store.set('mg.meta', meta); store.set('mg.tomb', tomb); store.set('mg.dirty', [...dirty]);
+  cloud.last = new Date(); cloud.msg = '';
+  if (changed) {
+    if (!$('#board').hidden) renderBoard();
+    else if (document.activeElement === $('#entry')) { renderDiaryHead(); renderYear(); renderRecent(); }
+    else renderDiary();
+  }
+  await flush();
+  renderCloud();
+}
+
+async function afterAuth() {
+  if (!cloud.user) { cloud.state = 'out'; cloud.key = null; renderCloud(); return; }
+  const s = store.get('mg.ckey', null);
+  if (s && s.uid === cloud.user.id) {
+    try {
+      cloud.key = await crypto.subtle.importKey('raw', b64(s.k), 'AES-GCM', false, ['encrypt', 'decrypt']);
+      cloud.state = 'ready'; renderCloud(); await pull(); return;
+    } catch {}
+  }
+  const { data } = await cloud.sb.from('vault').select('key').eq('key', 'meta:salt');
+  cloud.first = !(data && data.length);
+  cloud.state = 'pass'; renderCloud();
+}
+
+async function setPass(p) {
+  const { data: rows, error } = await cloud.sb.from('vault').select('key,data').in('key', ['meta:salt', 'meta:check']);
+  if (error) throw error;
+  let salt = (rows.find(r => r.key === 'meta:salt') || {}).data;
+  const check = (rows.find(r => r.key === 'meta:check') || {}).data;
+  const first = !salt;
+  if (first) salt = unb64(crypto.getRandomValues(new Uint8Array(16)));
+  const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(p), 'PBKDF2', false, ['deriveKey']);
+  const k = await crypto.subtle.deriveKey({ name: 'PBKDF2', salt: b64(salt), iterations: ITER, hash: 'SHA-256' },
+    base, { name: 'AES-GCM', length: 256 }, true, ['encrypt', 'decrypt']);
+  cloud.key = k;
+  if (first) {
+    const { error: e2 } = await cloud.sb.from('vault').upsert([
+      { user_id: cloud.user.id, key: 'meta:salt', data: salt },
+      { user_id: cloud.user.id, key: 'meta:check', data: await cEnc({ ok: 'magam' }) }]);
+    if (e2) throw e2;
+  } else {
+    let ok = false;
+    try { ok = (await cDec(check)).ok === 'magam'; } catch {}
+    if (!ok) { cloud.key = null; throw new Error('pass'); }
+  }
+  store.set('mg.ckey', { uid: cloud.user.id, k: unb64(await crypto.subtle.exportKey('raw', k)) });
+  cloud.state = 'ready';
+  await pull();
+}
+
+function renderCloud() {
+  const el = $('#cloudBody');
+  if (!el) return;
+  const msg = cloud.msg ? `<p class="cmsg">${esc(cloud.msg)}</p>` : '';
+  if (cloud.state === 'off') {
+    el.innerHTML = CFG.supabaseUrl
+      ? '<p>이 화면에서는 동기화를 쓸 수 없어요. 사이트 주소에서 열어 주세요.</p>'
+      : '<p>아직 동기화가 설정되지 않았어요. 지금은 이 기기에만 저장돼요.</p>';
+  } else if (cloud.state === 'out') {
+    el.innerHTML = cloud.sent
+      ? `<p>메일로 보낸 로그인 링크를 <b>이 기기에서</b> 열어 주세요.</p><button data-c="resend" class="ghost">다른 주소로 받기</button>${msg}`
+      : `<p>로그인하면 휴대폰과 컴퓨터의 일기가 서로 맞춰져요.</p>
+        <form id="cLogin"><input id="cEmail" type="email" autocomplete="email" placeholder="이메일" aria-label="이메일" required>
+        <button class="solid" type="submit">로그인 링크 받기</button></form>${msg}`;
+  } else if (cloud.state === 'pass') {
+    el.innerHTML = cloud.first
+      ? `<p>일기를 암호화할 <b>일기 비밀번호</b>를 만들어 주세요. 잊으면 서버의 일기를 복구할 수 없어요.</p>
+        <form id="cPass"><input id="cPw" type="password" autocomplete="new-password" placeholder="새 일기 비밀번호 (8자 이상)" aria-label="새 일기 비밀번호" minlength="8" required>
+        <input id="cPw2" type="password" autocomplete="new-password" placeholder="한 번 더" aria-label="일기 비밀번호 확인" minlength="8" required>
+        <button class="solid" type="submit">만들고 동기화</button></form>${msg}`
+      : `<p>이 기기에서 처음이에요. <b>일기 비밀번호</b>를 넣어 주세요.</p>
+        <form id="cPass"><input id="cPw" type="password" autocomplete="current-password" placeholder="일기 비밀번호" aria-label="일기 비밀번호" required>
+        <button class="solid" type="submit">동기화 시작</button></form>${msg}`;
+  } else if (cloud.state === 'busy') {
+    el.innerHTML = `<p>${esc(cloud.msg || '처리 중…')}</p>`;
+  } else {
+    const when = cloud.last ? `${pad(cloud.last.getHours())}:${pad(cloud.last.getMinutes())}` : '-';
+    el.innerHTML = `<p class="ok">동기화 켜짐 · ${esc(cloud.user.email || '')}<br>마지막 맞춤 ${when}${dirty.size ? ` · 올릴 항목 ${dirty.size}개` : ''}</p>
+      <div class="cbtn"><button data-c="sync">지금 동기화</button><button data-c="out" class="ghost">로그아웃</button></div>${msg}`;
+  }
+}
+
+$('#cloudBody').addEventListener('submit', async e => {
+  e.preventDefault();
+  if (e.target.id === 'cLogin') {
+    const email = $('#cEmail').value.trim();
+    cloud.state = 'busy'; cloud.msg = '메일 보내는 중…'; renderCloud();
+    const { error } = await cloud.sb.auth.signInWithOtp({ email, options: { emailRedirectTo: location.origin + location.pathname, shouldCreateUser: true } });
+    cloud.state = 'out'; cloud.sent = !error; cloud.msg = error ? '메일을 보내지 못했어요. 주소를 확인하거나 잠시 뒤 다시 시도하세요.' : '';
+    renderCloud();
+  } else if (e.target.id === 'cPass') {
+    const p = $('#cPw').value;
+    if (cloud.first && p !== $('#cPw2').value) { cloud.msg = '두 비밀번호가 달라요.'; renderCloud(); return; }
+    cloud.state = 'busy'; cloud.msg = '암호 키를 만드는 중…'; renderCloud();
+    try { await setPass(p); toast('동기화를 켰어요.'); }
+    catch (err) { cloud.state = 'pass'; cloud.msg = err && err.message === 'pass' ? '일기 비밀번호가 맞지 않아요.' : '연결에 실패했어요. 잠시 뒤 다시 시도하세요.'; renderCloud(); }
+  }
+});
+$('#cloudBody').addEventListener('click', async e => {
+  const b = e.target.closest('button[data-c]');
+  if (!b) return;
+  if (b.dataset.c === 'sync') { cloud.msg = ''; await pull(); toast('동기화했어요.'); }
+  if (b.dataset.c === 'resend') { cloud.sent = false; renderCloud(); }
+  if (b.dataset.c === 'out') {
+    await cloud.sb.auth.signOut();
+    store.set('mg.ckey', null); cloud.user = null; cloud.key = null; cloud.state = 'out'; cloud.sent = false;
+    renderCloud(); toast('로그아웃했어요. 이 기기의 일기는 그대로 있어요.');
+  }
+});
+document.addEventListener('visibilitychange', () => { if (!document.hidden) pull(); });
+addEventListener('online', () => flush());
+
+function cloudStart() {
+  if (!CFG.supabaseUrl || !CFG.supabaseAnonKey || !window.supabase) { renderCloud(); return; }
+  try {
+    cloud.sb = window.supabase.createClient(CFG.supabaseUrl, CFG.supabaseAnonKey, { auth: { persistSession: true, detectSessionInUrl: true } });
+  } catch { renderCloud(); return; }
+  cloud.state = 'out'; renderCloud();
+  cloud.sb.auth.onAuthStateChange((_ev, session) => {
+    const u = session ? session.user : null;
+    if ((u && u.id) === (cloud.user && cloud.user.id) && cloud.state !== 'out') return;
+    cloud.user = u;
+    setTimeout(afterAuth, 0);
+  });
+}
 
 /* ---------- 화면 전환 ---------- */
 function route() {
@@ -434,6 +644,7 @@ const t = new Date();
 $('#today').textContent = `${t.getFullYear()}.${pad(t.getMonth() + 1)}.${pad(t.getDate())} ${WD[t.getDay()]}`;
 route();
 unlockSaved().then(ok => { if (ok && !$('#board').hidden) renderBoard(); });
+cloudStart();
 // 열어 둔 채로 시간이 지나도 D-day가 맞도록 1분마다 갱신
 setInterval(() => { if (!$('#board').hidden && addf.hidden) renderBoard(); }, 60000);
 }
