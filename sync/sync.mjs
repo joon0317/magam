@@ -44,6 +44,7 @@ async function loadCI() {
   const E = await readEnc();
   const cfg = { klms: process.env.KLMS_ICAL_URL || '', password, salt: E.salt };
   if (E.kid !== await keyId(cfg)) { console.error('SITE_PASSWORD가 사이트에 쓰인 비밀번호와 달라요. 저장소 Secrets를 새 비밀번호로 바꿔 주세요.'); process.exit(1); }
+  // (컴퓨터 쪽 3시간 동기화가 비밀번호 변경을 알아채면 이 비밀값도 자동으로 바꿉니다.)
   const base = await webcrypto.subtle.importKey('raw', new TextEncoder().encode(password), 'PBKDF2', false, ['deriveKey']);
   const key = await webcrypto.subtle.deriveKey({ name: 'PBKDF2', salt: Buffer.from(E.salt, 'base64'), iterations: E.iter, hash: 'SHA-256' },
     base, { name: 'AES-GCM', length: 256 }, false, ['decrypt']);

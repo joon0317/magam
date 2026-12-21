@@ -37,3 +37,9 @@ Claude 데스크톱 앱의 예약 작업 "마감표 과제·메일 동기화"가
 ## 사이트 비밀번호 바꾸기
 
 `sync/config.json`의 `sitePassword`만 바꾸고 저장하면 됩니다. 다음 동기화(3시간 안)가 비밀번호가 바뀐 걸 알아채고 다시 암호화해서 올립니다. 바로 반영하려면 `node sync/sync.mjs --encrypt` 후 커밋·푸시하세요. 기기마다 한 번씩 새 비밀번호를 넣어야 합니다.
+
+## 매일 아침 깃허브 갱신
+
+컴퓨터가 꺼져 있어도 매일 아침 7시쯤 깃허브 Actions(.github/workflows/morning-klms.yml)가 KLMS 과제를 받아 암호화된 목록을 갱신합니다. 메일 항목은 그대로 둡니다.
+저장소 Settings → Secrets에 KLMS_ICAL_URL, SITE_PASSWORD가 들어 있어요. 사이트 비밀번호를 바꾸면 컴퓨터 쪽 동기화가 SITE_PASSWORD 비밀값도 같이 바꿉니다.
+
