@@ -1,0 +1,45 @@
+# 매일 아침 7시(한국 시간)쯤 KLMS 과제를 새로 받아 공개 사이트의 암호화된 목록을 갱신합니다.
+# 컴퓨터가 꺼져 있어도 돌아요. 메일 항목은 건드리지 않고 그대로 둡니다.
+# 필요한 저장소 Secrets: KLMS_ICAL_URL(KLMS 캘린더 내보내기 주소), SITE_PASSWORD(사이트 비밀번호)
+name: 아침 KLMS 갱신
+
+on:
+  schedule:
+    - cron: '0 22 * * *'   # UTC 22:00 = 한국 07:00 (깃허브 사정으로 몇십 분 늦을 수 있음)
+  workflow_dispatch:        # Actions 탭에서 손으로도 돌릴 수 있게
+
+permissions:
+  contents: write
+
+concurrency:
+  group: magam-sync
+  cancel-in-progress: false
+
+jobs:
+  klms:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: KLMS 과제 받기
+        env:
+          KLMS_ICAL_URL: ${{ secrets.KLMS_ICAL_URL }}
+          SITE_PASSWORD: ${{ secrets.SITE_PASSWORD }}
+        run: node sync/sync.mjs --ci
+
+      - name: 바뀌었으면 올리기
+        run: |
+          if git diff --quiet -- data/tasks.enc.js; then
+            echo "바뀐 과제가 없어요."
+            exit 0
+          fi
+          git config user.name "magam-bot"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/tasks.enc.js
+          git commit -m "아침 KLMS 갱신"
+          git push

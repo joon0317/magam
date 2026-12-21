@@ -4,6 +4,8 @@
 //   node sync/sync.mjs                  KLMS 캘린더를 가져와 KLMS 항목을 새로 고침
 //   node sync/sync.mjs --mail mail.json 메일에서 뽑은 할 일(JSON 배열)로 메일 항목을 새로 고침
 //   node sync/sync.mjs --ics file.ics   URL 대신 내려받은 .ics 파일로 시험
+//   node sync/sync.mjs --ci             깃허브 Actions용: 환경변수 KLMS_ICAL_URL·SITE_PASSWORD만 쓰고,
+//                                       공개된 암호 파일을 풀어 메일 항목은 그대로 둔 채 KLMS 항목만 바꿉니다.
 //
 // KLMS 캘린더 주소는 환경변수 KLMS_ICAL_URL 또는 sync/config.json의 klmsIcalUrl에 둡니다.
 // 이 주소에는 개인 토큰이 들어 있으니 절대 공개 저장소에 올리지 마세요(config.json은 .gitignore에 있음).
@@ -30,6 +32,23 @@ async function loadConfig() {
     await writeFile(CONFIG, JSON.stringify(c, null, 2), 'utf8');
   }
   return { klms: process.env.KLMS_ICAL_URL || c.klmsIcalUrl || '', password: c.sitePassword || '', salt: c.siteSalt || '' };
+}
+
+const CI = args.includes('--ci');
+const ENC = path.join(root, 'data', 'tasks.enc.js');
+async function readEnc() { const s = await readText(ENC); return JSON.parse(s.slice(s.indexOf('{'), s.lastIndexOf('}') + 1)); }
+// 깃허브 Actions: config.json도 data/tasks.js도 없으니, 공개된 암호 파일을 비밀번호로 풀어 지금 목록을 얻습니다.
+async function loadCI() {
+  const password = process.env.SITE_PASSWORD || '';
+  if (!password) { console.error('SITE_PASSWORD 비밀값이 없어요.'); process.exit(1); }
+  const E = await readEnc();
+  const cfg = { klms: process.env.KLMS_ICAL_URL || '', password, salt: E.salt };
+  if (E.kid !== await keyId(cfg)) { console.error('SITE_PASSWORD가 사이트에 쓰인 비밀번호와 달라요. 저장소 Secrets를 새 비밀번호로 바꿔 주세요.'); process.exit(1); }
+  const base = await webcrypto.subtle.importKey('raw', new TextEncoder().encode(password), 'PBKDF2', false, ['deriveKey']);
+  const key = await webcrypto.subtle.deriveKey({ name: 'PBKDF2', salt: Buffer.from(E.salt, 'base64'), iterations: E.iter, hash: 'SHA-256' },
+    base, { name: 'AES-GCM', length: 256 }, false, ['decrypt']);
+  const pt = await webcrypto.subtle.decrypt({ name: 'AES-GCM', iv: Buffer.from(E.iv, 'base64') }, key, Buffer.from(E.ct, 'base64'));
+  return { cfg, data: JSON.parse(new TextDecoder().decode(pt)) };
 }
 
 const ITER = 250000;
@@ -131,12 +150,13 @@ function mailItems(list) {
 }
 
 /* ---- 합치기 ---- */
-const data = await loadData();
+const ci = CI ? await loadCI() : null;
+const data = ci ? ci.data : await loadData();
 let items = data.sample ? [] : (data.items || []);
 const sources = data.sample ? {} : (data.sources || {});
 let changed = [];
 
-const cfg = await loadConfig();
+const cfg = ci ? ci.cfg : await loadConfig();
 const icsFile = opt('--ics'), mailFile = opt('--mail');
 if (args.includes('--encrypt')) {
   // 과제는 그대로 두고 암호화 파일만 다시 만듦
@@ -165,11 +185,13 @@ if (args.includes('--encrypt')) {
 
 items.sort((a, b) => new Date(a.due) - new Date(b.due));
 const same = !data.sample && JSON.stringify(items) === JSON.stringify(data.items || []);
-const force = args.includes('--encrypt') || await passwordChanged(cfg);
+const pwChanged = !CI && await passwordChanged(cfg);
+const force = args.includes('--encrypt') || pwChanged;
+if (pwChanged) console.log('사이트 비밀번호가 바뀌어 다시 암호화해요.');
 if (same && !force) { console.log('바뀐 과제가 없어요.'); process.exit(0); }
 
 const out = same ? data : { updated: new Date().toISOString(), sample: false, sources, items };
-if (!same) {
+if (!same && !CI) {
   await writeFile(OUT, `// 자동 생성 파일: sync/sync.mjs가 덮어씁니다. 직접 고치지 마세요.\nwindow.TASKS = ${JSON.stringify(out, null, 2)};\n`, 'utf8');
   console.log(`data/tasks.js 갱신: ${changed.join(', ')} (전체 ${items.length}건)`);
 }
