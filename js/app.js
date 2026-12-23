@@ -163,7 +163,9 @@ function renderSync() {
   }
   const s = data.sources || {};
   const parts = [];
-  if (data.updated) { const u = new Date(data.updated); if (!isNaN(u)) parts.push(`목록 갱신 <b>${fmt(u)}</b>`); }
+  const st = window.SYNC_STATUS || {};
+  for (const [k, label] of [['klms', 'KLMS'], ['mail', '메일']]) { const c = new Date(st[k] || NaN); if (!isNaN(c)) parts.push(`${label} 마지막 확인 <b>${fmt(c)}</b>`); }
+  if (data.updated) { const u = new Date(data.updated); if (!isNaN(u)) parts.push(`목록 바뀐 날 <b>${fmt(u)}</b>`); }
   for (const [k, label] of [['klms', 'KLMS'], ['mail', '메일']]) if (s[k]) parts.push(`${label} ${Number(s[k].count) || 0}건`);
   let html = parts.join(' · ');
   if (data.sample) html += `${html ? ' · ' : ''}<span class="smp">지금은 예시 과제예요. 동기화를 연결하면 실제 과제로 바뀝니다.</span>`;

@@ -1,11 +1,12 @@
-# 매일 아침 7시(한국 시간)쯤 KLMS 과제를 새로 받아 공개 사이트의 암호화된 목록을 갱신합니다.
+# 매일 새벽에 세 번 KLMS 과제를 새로 받아 공개 사이트의 암호화된 목록을 갱신합니다.
 # 컴퓨터가 꺼져 있어도 돌아요. 메일 항목은 건드리지 않고 그대로 둡니다.
 # 필요한 저장소 Secrets: KLMS_ICAL_URL(KLMS 캘린더 내보내기 주소), SITE_PASSWORD(사이트 비밀번호)
 name: 아침 KLMS 갱신
 
 on:
   schedule:
-    - cron: '0 22 * * *'   # UTC 22:00 = 한국 07:00 (깃허브 사정으로 몇십 분 늦을 수 있음)
+    # 한국 02:17, 04:17, 06:17. 깃허브 예약은 몇 시간씩 밀리기도 해서 일찍, 여러 번 겁니다.
+    - cron: '17 17,19,21 * * *'
   workflow_dispatch:        # Actions 탭에서 손으로도 돌릴 수 있게
 
 permissions:
@@ -18,7 +19,7 @@ concurrency:
 jobs:
   klms:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
 
@@ -32,14 +33,13 @@ jobs:
           SITE_PASSWORD: ${{ secrets.SITE_PASSWORD }}
         run: node sync/sync.mjs --ci
 
-      - name: 바뀌었으면 올리기
+      - name: 확인 시각과 바뀐 목록 올리기
         run: |
-          if git diff --quiet -- data/tasks.enc.js; then
-            echo "바뀐 과제가 없어요."
-            exit 0
-          fi
           git config user.name "magam-bot"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add data/tasks.enc.js
+          git add data/tasks.enc.js data/status.js
+          git diff --cached --quiet && exit 0
           git commit -m "아침 KLMS 갱신"
+          # 그사이 컴퓨터 쪽 동기화가 올렸으면 메일까지 든 그쪽 목록을 남깁니다
+          git pull --rebase -X ours
           git push

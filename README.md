@@ -40,6 +40,6 @@ Claude 데스크톱 앱의 예약 작업 "마감표 과제·메일 동기화"가
 
 ## 매일 아침 깃허브 갱신
 
-컴퓨터가 꺼져 있어도 매일 아침 7시쯤 깃허브 Actions(.github/workflows/morning-klms.yml)가 KLMS 과제를 받아 암호화된 목록을 갱신합니다. 메일 항목은 그대로 둡니다.
+컴퓨터가 꺼져 있어도 매일 새벽 세 번(02:17·04:17·06:17 예약, 깃허브 사정으로 몇 시간 늦을 수 있음) 깃허브 Actions(.github/workflows/morning-klms.yml)가 KLMS 과제를 받아 암호화된 목록을 갱신합니다. 메일 항목은 그대로 둡니다.
 저장소 Settings → Secrets에 KLMS_ICAL_URL, SITE_PASSWORD가 들어 있어요. 사이트 비밀번호를 바꾸면 컴퓨터 쪽 동기화가 SITE_PASSWORD 비밀값도 같이 바꿉니다.
 

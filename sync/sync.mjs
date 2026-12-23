@@ -89,6 +89,32 @@ async function loadData() {
   } catch { return { items: [] }; }
 }
 
+// 공개해도 되는 값만 담는 상태 파일: 과제가 그대로여도 언제 확인했는지 사이트에 보여 줍니다.
+const STATUS = path.join(root, 'data', 'status.js');
+async function markChecked(kind) {
+  let st = {};
+  try { const s = await readText(STATUS); st = JSON.parse(s.slice(s.indexOf('{'), s.lastIndexOf('}') + 1)); } catch {}
+  st[kind] = new Date().toISOString();
+  await writeFile(STATUS, `// 자동 생성 파일: 마지막으로 확인한 시각\nwindow.SYNC_STATUS = ${JSON.stringify(st)};\n`, 'utf8');
+}
+
+// KLMS가 잠깐 응답하지 않을 때가 있어 간격을 늘려 가며 네 번까지 시도합니다. (오류에 주소·토큰은 찍지 않음)
+async function fetchKlms(url) {
+  const waits = [10, 30, 60];
+  for (let i = 0; ; i++) {
+    let why;
+    try {
+      const res = await fetch(url, { headers: { 'User-Agent': 'magam-sync' }, signal: AbortSignal.timeout(30000) });
+      if (res.ok) return await res.text();
+      why = `HTTP ${res.status}`;
+      if (res.status < 500 && res.status !== 429) i = waits.length; // 주소·토큰 문제는 다시 해도 같음
+    } catch (e) { why = e.cause?.code || e.name; }
+    if (i >= waits.length) { console.error(`KLMS 캘린더를 받지 못했어요 (${why}).`); process.exit(1); }
+    console.log(`KLMS 접속 실패 (${why}). ${waits[i]}초 뒤 다시 시도해요.`);
+    await new Promise(r => setTimeout(r, waits[i] * 1000));
+  }
+}
+
 /* ---- iCal 파싱 ---- */
 const unfold = txt => txt.replace(/\r?\n[ \t]/g, '').split(/\r?\n/);
 const unesc = v => v.replace(/\\n/gi, '\n').replace(/\\([,;\\])/g, '$1').trim();
@@ -166,13 +192,12 @@ if (args.includes('--encrypt')) {
   items = [...items.filter(t => t.source !== 'mail'), ...next];
   sources.mail = { count: next.length };
   changed.push(`메일 ${next.length}건`);
+  await markChecked('mail');
 } else {
   let ics;
   if (icsFile) ics = await readText(icsFile);
   else if (cfg.klms) {
-    const res = await fetch(cfg.klms, { headers: { 'User-Agent': 'magam-sync' } });
-    if (!res.ok) throw new Error(`KLMS 캘린더를 받지 못했어요 (HTTP ${res.status}).`);
-    ics = await res.text();
+    ics = await fetchKlms(cfg.klms);
     if (!ics.includes('BEGIN:VCALENDAR')) throw new Error('받은 내용이 캘린더 파일이 아니에요. 주소나 로그인 토큰을 확인하세요.');
   } else {
     console.error('KLMS 캘린더 주소가 없어요. sync/config.json에 klmsIcalUrl을 넣거나 KLMS_ICAL_URL 환경변수를 설정하세요.');
@@ -182,6 +207,7 @@ if (args.includes('--encrypt')) {
   items = [...items.filter(t => t.source !== 'klms'), ...next];
   sources.klms = { count: next.length };
   changed.push(`KLMS ${next.length}건`);
+  if (!icsFile) await markChecked('klms');
 }
 
 items.sort((a, b) => new Date(a.due) - new Date(b.due));
