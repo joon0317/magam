@@ -82,13 +82,13 @@ button.solid,.bar>button,.addf button,.nav3 button,.backup button,.file,.ghost{m
 button.solid{background:var(--ink);color:var(--bg)}
 button.solid:hover{background:var(--red);border-color:var(--red);color:var(--on-red)}
 
-.addf{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr) minmax(0,1fr) minmax(0,.8fr) auto;gap:10px;align-items:end;background:var(--panel);padding:16px;margin:10px 0 16px}
+.addf{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr) minmax(0,1fr) minmax(0,.8fr) auto;gap:10px;align-items:end;background:var(--panel);padding:16px;margin-block:10px 16px}
 .addf label{display:grid;gap:4px;font-size:14px;font-weight:600}
 .addf input{min-height:44px;padding:0 10px;border:2px solid var(--ink);border-radius:2px;background:var(--bg);font-size:16px}
 .fbtn{display:flex;gap:8px}
 @media(max-width:760px){.addf{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.addf label:first-child{grid-column:1/-1}.fbtn{grid-column:1/-1}}
 
-.sync{margin:0 0 18px;font-size:14px;color:var(--mute)}
+.sync{margin-block:0 18px;font-size:14px;color:var(--mute)}
 .sync b{color:var(--ink)}
 .sync .smp{color:var(--red);font-weight:600}
 .lock{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;padding:14px 16px;background:var(--panel);color:var(--ink);font-size:15px}
